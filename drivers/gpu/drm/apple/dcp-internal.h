@@ -498,8 +498,9 @@ struct apple_dcp_hw_data {
 	bool s2r;
 	bool s2r_ext;
 	/*
-	 * Firmware 13.5: a firmware-driven sleep takes the internal processor's power. It is
-	 * stopped before the sleep and booted from scratch after it, see dcp_sleep_13_5_stop().
+	 * Firmware 13.5: a firmware-driven sleep takes the processor's power (on T6000 the
+	 * external ones' too). It is stopped before the sleep and booted from scratch after
+	 * it, see dcp_sleep_13_5_stop().
 	 */
 	bool sleep_13_5;
 	/* The DP-to-HDMI converter of this output is powered down for a firmware-driven sleep. */
@@ -1489,6 +1490,8 @@ struct apple_dcp {
 	bool sleep_cold_stopped;
 	/* The internal 13.5 firmware idled and stopped for a deep sleep: warm-restarted at resume. */
 	bool s2r_13_5_stopped;
+	/* hw.sleep_13_5 on an external processor: its link was released and its route parked. */
+	bool sleep_13_5_ext_released;
 	/* The 13.5 link sleep's answer; outlives a timed-out wait (a late ACK). */
 	struct completion s2r_13_5_a500_done;
 	/* The sleep engine stops it after its last refusal, see dcp_commit_stop_arm(). */
@@ -1932,6 +1935,10 @@ struct apple_dcp {
 	bool hdmi_edge_seen;
 	struct delayed_work hdmi_settle_wq;
 	struct delayed_work hdmi_recheck_wq;
+	/* The DP-to-HDMI converter is powered down while no display is attached. */
+	struct mutex hdmi_converter_lock;
+	struct delayed_work hdmi_converter_off_wq;
+	bool hdmi_converter_on;
 	/* T6030 HDMI converter service requests, see dcp-hdmi.c */
 	struct dcp_hdmi *hdmi;
 
@@ -2442,6 +2449,18 @@ static inline bool dcp_ext_dptx_607(const struct apple_dcp *dcp)
 	/* Not the generic M1/M2 DCPs this tree also runs on the template. */
 	return (dcp->fw_compat == DCP_FIRMWARE_V_14_7_TEMPLATE &&
 		dcp->hw.fw_14_7_endpoints) || dcp->clamshell;
+}
+
+/*
+ * A fixed DP2HDMI output whose connect needs no link configuration: the
+ * 13.5 firmware never sends one for it, and a session a boot stage handed
+ * over has a link it already trained (dcp_dptx_connect_raw()). Such a
+ * connect also copes with a converter that is still booting.
+ */
+static inline bool dcp_dp2hdmi_link_optional(struct apple_dcp *dcp)
+{
+	return dcp->hdmi_hpd && !dcp_is_typec_output(dcp) &&
+	       (dcp->fw_compat == DCP_FIRMWARE_V_13_5 || dcp->rtkit_adopted);
 }
 
 /*
